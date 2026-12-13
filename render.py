@@ -1,0 +1,460 @@
+"""
+AVMATİK SHORTS ÜRETİCİ (ücretsiz, GitHub Actions'ta her sabah çalışır)
+
+- avmatik.com ürün feed'inden stokta olan 4 ürün seçer (Akvaryum / Balık Avı sırayla)
+- Ürün sayfasındaki "Hızlı Bakış" maddelerini okur (sitede yayınlanan doğrulanmış bilgi)
+- 1080x1920 dikey video üretir: ürün fotoğrafı, özellikler, Türkçe seslendirme, kapanış kartı
+- cikti/<tarih>/ içine 1.mp4..4.mp4 + manifest.json yazar
+
+Fiyat YAZILMAZ, siteye hiçbir şey YAZILMAZ; yalnızca okunur.
+Kullanım: python render.py [adet]   (varsayılan 4)
+"""
+import asyncio
+import datetime as dt
+import html
+import io
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import urllib.request
+import wave
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageEnhance
+
+KOK = os.path.dirname(os.path.abspath(__file__))
+FEED = 'https://www.avmatik.com/xmlexport/export.php?id=9&source=softtr'
+SES = os.environ.get('SES', 'tr-TR-EmelNeural')
+W, H, FPS = 1080, 1920, 30
+TEKRAR_GUN = 120          # aynı ürün en erken kaç gün sonra tekrar videoya girer
+GECMIS = os.path.join(KOK, 'gecmis.json')
+UA = {'User-Agent': 'Mozilla/5.0 (AvmatikShorts; +https://www.avmatik.com)'}
+
+FONT_B = os.path.join(KOK, 'fonts', 'Poppins-Bold.ttf')
+FONT_S = os.path.join(KOK, 'fonts', 'Poppins-SemiBold.ttf')
+TURUNCU = (255, 138, 0)
+MAVI = (0, 120, 215)
+
+
+def ffmpeg_yolu():
+    if os.environ.get('FFMPEG'):
+        return os.environ['FFMPEG']
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return 'ffmpeg'
+
+
+FF = ffmpeg_yolu()
+
+
+def indir(url, zaman=60):
+    istek = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(istek, timeout=zaman) as r:
+        return r.read()
+
+
+# ---------------------------------------------------------------- veri
+def etiket(blok, ad):
+    m = re.search(r'<' + ad + r'>\s*(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?\s*</' + ad + '>', blok)
+    return html.unescape(m.group(1).strip()) if m else ''
+
+
+def feed_oku():
+    xml = indir(FEED, 120).decode('utf-8', 'replace')
+    liste, gorulen = [], set()
+    for b in re.findall(r'<item>([\s\S]*?)</item>', xml):
+        i = etiket(b, 'g:id')
+        if not i or i in gorulen:
+            continue
+        gorulen.add(i)
+        st = etiket(b, 'g:availability').lower().replace(' ', '_')
+        liste.append({
+            'id': i, 'ad': etiket(b, 'title'), 'link': etiket(b, 'link'),
+            'stokta': st in ('in_stock', 'limited_availability'),
+            'gorsel': etiket(b, 'g:image_link'),
+            'kategori': etiket(b, 'g:custom_label_0'),
+        })
+    if len(liste) < 100:
+        raise SystemExit('Feed eksik geldi (%d ürün), video üretilmedi' % len(liste))
+    return liste
+
+
+def hizli_bakis(link):
+    try:
+        h = indir(link).decode('utf-8', 'replace')
+    except Exception:
+        return []
+    m = re.search(r'class="avm-hizli"[\s\S]*?<ul[^>]*>([\s\S]*?)</ul>', h)
+    if not m:
+        return []
+    out = []
+    for li in re.findall(r'<li>([\s\S]*?)</li>', m.group(1)):
+        t = html.unescape(re.sub(r'<[^>]+>', '', li)).replace('\xa0', ' ').strip()
+        if t:
+            out.append(t)
+    return out[:4]
+
+
+def gorsel_ac(url):
+    try:
+        im = Image.open(io.BytesIO(indir(url))).convert('RGB')
+    except Exception:
+        return None
+    return im if min(im.size) >= 350 else None
+
+
+def urun_sec(adet):
+    gecmis = json.load(open(GECMIS, encoding='utf-8')) if os.path.exists(GECMIS) else {}
+    sinir = (dt.date.today() - dt.timedelta(days=TEKRAR_GUN)).isoformat()
+    tum = [u for u in feed_oku() if u['stokta'] and u['link'] and u['gorsel']
+           and gecmis.get(u['id'], '0000') < sinir]
+    random.seed(dt.date.today().isoformat())
+    random.shuffle(tum)
+    kume = {'Akvaryum': [u for u in tum if u['kategori'].startswith('Akvaryum')],
+            'Balık Avı': [u for u in tum if not u['kategori'].startswith('Akvaryum')]}
+    secilen, sira = [], ['Akvaryum', 'Balık Avı'] * adet
+    for kat in sira:
+        if len(secilen) >= adet:
+            break
+        while kume[kat]:
+            u = kume[kat].pop()
+            maddeler = hizli_bakis(u['link'])
+            if len(maddeler) < 2:
+                continue
+            im = gorsel_ac(u['gorsel'])
+            if im is None:
+                continue
+            u['maddeler'], u['im'] = maddeler, im
+            secilen.append(u)
+            break
+    return secilen, gecmis
+
+
+# ---------------------------------------------------------------- seslendirme
+BIRIM = [
+    (r'(\d)\s*(?:L|lt|Lt)\s*/\s*(?:H|h|saat)\b', r'\1 litre saat'),
+    (r'(\d)\s*(?:L|lt|Lt)\s*/\s*(?:d|dk|Dk|dak)\b\.?', r'\1 litre dakika'),
+    (r'(\d)\s*W\b', r'\1 vat'),
+    (r'(\d)\s*mm\b', r'\1 milimetre'),
+    (r'(\d)\s*cm\b', r'\1 santim'),
+    (r'(\d)\s*(?:Mt|mt|m)\b\.?', r'\1 metre'),
+    (r'(\d)\s*kg\b', r'\1 kilo'),
+    (r'(\d)\s*(?:gr|g)\b\.?', r'\1 gram'),
+    (r'(\d)\s*ml\b', r'\1 mililitre'),
+    (r'(\d)\s*(?:Lt|lt|L)\b\.?', r'\1 litre'),
+    (r'(\d)\s*lb\b', r'\1 libre'),
+    (r'(\d)\s*[’\']', r'\1 fit'),
+    (r'(\d)\s*[xX×]\s*(\d)', r'\1 çarpı \2'),
+    (r'(\d)\s*[-–]\s*(\d)', r'\1 ile \2'),
+    (r'\s*&\s*', ' ve '),
+    (r'[/|•✅🐠🎣]', ' '),
+]
+
+
+def konus_metni(t):
+    # çok sayılı teknik satırlar (ör. "Kapasite: 0,20/230 – 0,25/150 mm") seslendirmede kısaltılır; ekranda tam görünür
+    if len(re.findall(r'\d+(?:[.,]\d+)?', t)) > 3:
+        t = t.split(':')[0] if ':' in t else ''
+        if not t:
+            return ''
+    t = re.sub(r'(\d)\s*\+\s*(\d)', r'\1 artı \2', t)
+    t = re.sub(r'\bBB\b', 'bilya', t)
+    t = re.sub(r'(\d)[.,](\d)\s*:\s*1\b', r'\1 virgül \2 e bir', t)
+    t = t.replace('+', ' ve ')
+    for a, b in BIRIM:
+        t = re.sub(a, b, t)
+    return re.sub(r'\s+', ' ', t).strip(' .') + '.'
+
+
+async def _tts(metin, yol):
+    import edge_tts
+    await edge_tts.Communicate(metin, SES, rate='+6%').save(yol)
+
+
+def wav_yap(metin, yol):
+    """Metni 24 kHz mono WAV'a çevirir; başarısızsa None (video sessiz üretilir)."""
+    mp3 = yol + '.mp3'
+    for _ in range(3):
+        try:
+            asyncio.run(_tts(metin, mp3))
+            subprocess.run([FF, '-y', '-loglevel', 'error', '-i', mp3, '-ar', '24000', '-ac', '1', yol], check=True)
+            with wave.open(yol) as w:
+                return w.getnframes() / w.getframerate()
+        except Exception as e:
+            print('  ses hatası:', e)
+    return None
+
+
+# ---------------------------------------------------------------- görsel
+def font(yol, boy):
+    return ImageFont.truetype(yol, boy)
+
+
+def sar(ciz, metin, fnt, genislik, en_fazla):
+    kelimeler, satirlar, s = metin.split(), [], ''
+    for k in kelimeler:
+        dene = (s + ' ' + k).strip()
+        if ciz.textlength(dene, font=fnt) <= genislik:
+            s = dene
+        else:
+            if s:
+                satirlar.append(s)
+            s = k
+    if s:
+        satirlar.append(s)
+    if len(satirlar) > en_fazla:
+        satirlar = satirlar[:en_fazla]
+        satirlar[-1] = satirlar[-1].rstrip('.,') + '…'
+    return satirlar
+
+
+def logo_yukle(en):
+    lg = Image.open(os.path.join(KOK, 'logo.webp')).convert('RGBA')
+    return lg.resize((en, int(lg.height * en / lg.width)), Image.LANCZOS)
+
+
+def arka_plan(im):
+    oran = max(W / im.width, H / im.height)
+    bg = im.resize((int(im.width * oran) + 1, int(im.height * oran) + 1), Image.LANCZOS)
+    x, y = (bg.width - W) // 2, (bg.height - H) // 2
+    bg = bg.crop((x, y, x + W, y + H)).filter(ImageFilter.GaussianBlur(45))
+    bg = ImageEnhance.Brightness(bg).enhance(0.42)
+    # alttan koyulaşan geçiş (yazılar okunaklı olsun)
+    gec = Image.new('L', (1, H))
+    for j in range(H):
+        gec.putpixel((0, j), int(max(0, (j - H * 0.45) / (H * 0.55)) * 170))
+    siyah = Image.new('RGB', (W, H), (8, 14, 24))
+    return Image.composite(siyah, bg, gec.resize((W, H)))
+
+
+def kart(im, boy):
+    """Ürün fotoğrafını beyaz, yuvarlak köşeli karta yerleştirir."""
+    k = Image.new('RGBA', (boy, boy), (255, 255, 255, 255))
+    ic = boy - 50
+    oran = min(ic / im.width, ic / im.height)
+    p = im.resize((max(1, int(im.width * oran)), max(1, int(im.height * oran))), Image.LANCZOS)
+    k.paste(p, ((boy - p.width) // 2, (boy - p.height) // 2))
+    maske = Image.new('L', (boy, boy), 0)
+    ImageDraw.Draw(maske).rounded_rectangle((0, 0, boy - 1, boy - 1), 44, fill=255)
+    k.putalpha(maske)
+    return k
+
+
+def madde_gorseli(metin):
+    fnt = font(FONT_S, 44)
+    tmp = ImageDraw.Draw(Image.new('RGB', (1, 1)))
+    satir = sar(tmp, metin, fnt, 780, 2)
+    yuk = 30 + 58 * len(satir)
+    g = Image.new('RGBA', (900, yuk), (0, 0, 0, 0))
+    c = ImageDraw.Draw(g)
+    c.rounded_rectangle((0, 0, 899, yuk - 1), 26, fill=(255, 255, 255, 34))
+    c.ellipse((22, 24, 72, 74), fill=TURUNCU)
+    c.line((34, 50, 44, 61, 61, 38), fill='white', width=7, joint='curve')
+    for i, s in enumerate(satir):
+        c.text((96, 14 + 58 * i), s, font=fnt, fill='white')
+    return g
+
+
+def kapanis_karti(akvaryum):
+    g = Image.new('RGBA', (W, H), (6, 12, 22, 250))
+    c = ImageDraw.Draw(g)
+    lg = logo_yukle(760)
+    beyaz = Image.new('RGBA', (860, lg.height + 80), (255, 255, 255, 255))
+    m = Image.new('L', beyaz.size, 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, beyaz.width - 1, beyaz.height - 1), 40, fill=255)
+    beyaz.putalpha(m)
+    beyaz.alpha_composite(lg, (50, 40))
+    g.alpha_composite(beyaz, ((W - beyaz.width) // 2, 560))
+    y = 560 + beyaz.height + 90
+    for metin, fnt, renk in [
+        ('avmatik.com', font(FONT_B, 96), TURUNCU),
+        ('Akvaryum ve balıkçılık malzemeleri' if akvaryum else 'Balıkçılık ve akvaryum malzemeleri', font(FONT_S, 46), 'white'),
+        ('Detaylar ve sipariş için siteyi ziyaret edin', font(FONT_S, 40), (200, 210, 225)),
+    ]:
+        en = c.textlength(metin, font=fnt)
+        c.text(((W - en) / 2, y), metin, font=fnt, fill=renk)
+        y += fnt.size + 40
+    # abone ol düğmesi
+    fnt = font(FONT_B, 50)
+    yazi = 'ABONE OL'
+    en = c.textlength(yazi, font=fnt)
+    x0 = (W - en - 120) / 2
+    c.rounded_rectangle((x0, y + 30, x0 + en + 120, y + 140), 55, fill=(230, 33, 23))
+    c.text((x0 + 60, y + 52), yazi, font=fnt, fill='white')
+    return g
+
+
+def video_uret(u, klasor, sira):
+    akvaryum = u['kategori'].startswith('Akvaryum')
+    ses_dosyalari, sureler = [], []
+    parcalar = [konus_metni(u['ad'])] + [konus_metni(m) for m in u['maddeler']] + \
+               ['Detaylar ve sipariş için avmatik nokta com. Abone olmayı unutmayın!']
+    for i, metin in enumerate(parcalar):
+        yol = os.path.join(klasor, 'tmp_%d_%d.wav' % (sira, i))
+        if not metin:                                  # seslendirilmeyen satır: kısa sessiz bekleme
+            ses_dosyalari.append(None); sureler.append(2.2)
+            continue
+        d = wav_yap(metin, yol)
+        ses_dosyalari.append(yol if d else None)
+        sureler.append(d)
+    sesli = all(sureler)
+    if not sesli:
+        sureler = [2.6] + [3.2] * len(u['maddeler']) + [3.0]
+    bosluk = 0.35
+    baslar, t = [], 0.3
+    for d in sureler:
+        baslar.append(t)
+        t += d + bosluk
+    toplam = min(t + 0.6, 59)
+
+    # ses izi
+    ses_yol = os.path.join(klasor, 'tmp_%d_ses.wav' % sira)
+    with wave.open(ses_yol, 'wb') as cikis:
+        cikis.setnchannels(1); cikis.setsampwidth(2); cikis.setframerate(24000)
+        yazilan = 0
+        for bas, yol in zip(baslar, ses_dosyalari):
+            hedef = int(bas * 24000)
+            if hedef > yazilan:
+                cikis.writeframes(b'\0\0' * (hedef - yazilan)); yazilan = hedef
+            if sesli and yol:
+                with wave.open(yol) as w:
+                    kare = w.readframes(w.getnframes())
+                cikis.writeframes(kare); yazilan += len(kare) // 2
+        son = int(toplam * 24000)
+        if son > yazilan:
+            cikis.writeframes(b'\0\0' * (son - yazilan))
+
+    kare_al = kare_uretici(u, baslar, toplam, akvaryum)
+    out = os.path.join(klasor, '%d.mp4' % sira)
+    komut = [FF, '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % (W, H),
+             '-r', str(FPS), '-i', '-', '-i', ses_yol, '-c:v', 'libx264', '-preset', 'medium', '-crf', '24',
+             '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', out]
+    p = subprocess.Popen(komut, stdin=subprocess.PIPE)
+    for f in range(int(toplam * FPS)):
+        p.stdin.write(kare_al(f / FPS).tobytes())
+    p.stdin.close()
+    if p.wait() != 0:
+        raise RuntimeError('ffmpeg hata verdi')
+    for yol in ses_dosyalari + [ses_yol]:
+        for y in (yol, (yol or '') + '.mp3'):
+            if y and os.path.exists(y):
+                os.remove(y)
+    return out, round(toplam, 1), sesli
+
+
+def kare_uretici(u, baslar, toplam, akvaryum):
+    """t (saniye) -> o andaki kare (RGB Image) döndüren fonksiyon."""
+    taban = arka_plan(u['im']).convert('RGBA')
+    c = ImageDraw.Draw(taban)
+    lg = logo_yukle(330)
+    rozet = Image.new('RGBA', (lg.width + 50, lg.height + 30), (255, 255, 255, 240))
+    m = Image.new('L', rozet.size, 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, rozet.width - 1, rozet.height - 1), 24, fill=255)
+    rozet.putalpha(m)
+    rozet.alpha_composite(lg, (25, 15))
+    taban.alpha_composite(rozet, ((W - rozet.width) // 2, 60))
+    fb = font(FONT_B, 58)
+    satir = sar(c, u['ad'], fb, 960, 3)
+    ty = 1055
+    for s in satir:
+        en = c.textlength(s, font=fb)
+        c.text(((W - en) / 2, ty), s, font=fb, fill='white', stroke_width=2, stroke_fill=(0, 0, 0))
+        ty += 72
+    taban = taban.convert('RGB')
+
+    urun_kart = kart(u['im'], 780)
+    maddeler = [madde_gorseli(x) for x in u['maddeler']]
+    my, konum = ty + 30, []
+    for g in maddeler:
+        konum.append(my); my += g.height + 18
+    kapanis = kapanis_karti(akvaryum)
+    kapanis_bas = baslar[-1]
+
+    def kare_al(t):
+        kare = taban.copy()
+        z = 1 + 0.07 * (t / toplam)                       # yavaş yakınlaşma
+        boy = int(780 * z)
+        kk = urun_kart.resize((boy, boy), Image.BILINEAR)
+        kare.paste(kk, ((W - boy) // 2, 635 - boy // 2), kk)
+        for i, g in enumerate(maddeler):
+            bas = baslar[i + 1]
+            if t < bas:
+                continue
+            a = min(1.0, (t - bas) / 0.35)
+            gg = g if a >= 1 else Image.blend(Image.new('RGBA', g.size, (0, 0, 0, 0)), g, a)
+            kare.paste(gg, (90, konum[i] + int(30 * (1 - a))), gg)
+        if t >= kapanis_bas:
+            a = min(1.0, (t - kapanis_bas) / 0.4)
+            kk = kapanis if a >= 1 else Image.blend(Image.new('RGBA', kapanis.size, (0, 0, 0, 0)), kapanis, a)
+            kare.paste(kk, (0, 0), kk)
+        return kare
+
+    return kare_al
+
+
+# ---------------------------------------------------------------- metinler
+def etiketler(u):
+    k, e = u['kategori'].lower(), ['#shorts', '#avmatik']
+    if u['kategori'].startswith('Akvaryum'):
+        e += ['#akvaryum', '#aquarium', '#akvaryumbalıkları']
+        if 'filtre' in k: e.append('#akvaryumfiltresi')
+        if re.search('yem', k): e.append('#balıkyemi')
+        if re.search('bitki|toprak|kum', k): e.append('#aquascape')
+        if re.search('motor|kompres|hava', k): e.append('#havamotoru')
+    else:
+        e += ['#balıkavı', '#balıkçılık', '#fishing', '#olta']
+        if 'makine' in k: e.append('#oltamakinesi')
+        if 'kamış' in k: e.append('#oltakamışı')
+        if re.search('suni|silikon|maket|kaşık', k): e.append('#lrf')
+        if re.search('misina|ip', k): e.append('#misina')
+    return e[:9]
+
+
+def youtube_metni(u):
+    link = u['link'] + ('&' if '?' in u['link'] else '?') + 'utm_source=youtube&utm_medium=shorts&utm_campaign=gunluk_shorts'
+    akvaryum = u['kategori'].startswith('Akvaryum')
+    baslik = u['ad'].strip()
+    if len(baslik) + 9 <= 100:
+        baslik += ' #shorts'
+    satir = [u['ad'], ''] + ['✅ ' + m for m in u['maddeler']] + [
+        '', '🛒 Ürün sayfası: ' + link,
+        '🌐 avmatik.com — ' + ('akvaryum ve balıkçılık malzemeleri' if akvaryum else 'balıkçılık ve akvaryum malzemeleri'),
+        '📸 Instagram: https://www.instagram.com/avmatik/',
+        '', ' '.join(etiketler(u))]
+    kelimeler = ['avmatik', 'akvaryum' if akvaryum else 'balık avı']
+    kelimeler += [p.strip() for p in u['kategori'].split('>') if p.strip()]
+    kelimeler.append(u['ad'][:60])
+    return baslik[:100], '\n'.join(satir)[:4900], [k[:60] for k in kelimeler][:12]
+
+
+# ---------------------------------------------------------------- ana akış
+def main():
+    adet = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+    gun = os.environ.get('GUN') or dt.datetime.utcnow().strftime('%Y-%m-%d')
+    klasor = os.path.join(KOK, 'cikti', gun)
+    os.makedirs(klasor, exist_ok=True)
+    secilen, gecmis = urun_sec(adet)
+    if not secilen:
+        raise SystemExit('Uygun ürün bulunamadı')
+    manifest = []
+    for i, u in enumerate(secilen, 1):
+        print('[%d] %s (%s)' % (i, u['ad'], u['id']))
+        yol, sure, sesli = video_uret(u, klasor, i)
+        baslik, aciklama, kelime = youtube_metni(u)
+        manifest.append({'sira': i, 'id': u['id'], 'ad': u['ad'], 'link': u['link'], 'kategori': u['kategori'],
+                         'dosya': os.path.basename(yol), 'sure': sure, 'sesli': sesli,
+                         'baslik': baslik, 'aciklama': aciklama, 'etiketler': kelime})
+        gecmis[u['id']] = gun
+        print('    ->', yol, sure, 'sn', 'sesli' if sesli else 'SESSİZ')
+    json.dump({'gun': gun, 'videolar': manifest}, open(os.path.join(klasor, 'manifest.json'), 'w', encoding='utf-8'),
+              ensure_ascii=False, indent=1)
+    json.dump(gecmis, open(GECMIS, 'w', encoding='utf-8'), ensure_ascii=False, indent=0, sort_keys=True)
+    print('Tamam:', len(manifest), 'video ->', klasor)
+
+
+if __name__ == '__main__':
+    main()
