@@ -80,10 +80,36 @@ def feed_oku():
             'stokta': st in ('in_stock', 'limited_availability'),
             'gorsel': etiket(b, 'g:image_link'),
             'kategori': etiket(b, 'g:custom_label_0'),
+            'marka': etiket(b, 'g:brand'),
+            'kod': etiket(b, 'g:mpn'),
         })
     if len(liste) < 100:
         raise SystemExit('Feed eksik geldi (%d ürün), video üretilmedi' % len(liste))
     return liste
+
+
+def gtin_gecerli(k):
+    if not re.fullmatch(r'\d{8}|\d{12,14}', k or ''):
+        return False
+    d = [int(c) for c in k]
+    toplam = sum(x * (3 if i % 2 == 0 else 1) for i, x in enumerate(reversed(d[:-1])))
+    return (10 - toplam % 10) % 10 == d[-1]
+
+
+def barkodlar():
+    """SoftTr id=5 feed'inden stok kodu -> geçerli barkod eşlemesi (alınamazsa boş)."""
+    try:
+        xml = indir('https://www.avmatik.com/xmlexport/export.php?id=5', 300).decode('utf-8', 'replace')
+    except Exception as e:
+        print('  barkod feed alınamadı:', e)
+        return {}
+    out = {}
+    for b in re.findall(r'<Urun>([\s\S]*?)</Urun>', xml):
+        kod, bar = etiket(b, 'Kod'), etiket(b, 'Barkod')
+        if kod and gtin_gecerli(bar):
+            out[kod] = bar
+    print('  barkod eşlemesi:', len(out))
+    return out
 
 
 def hizli_bakis(link):
@@ -524,7 +550,15 @@ def youtube_metni(u):
     baslik = u['ad'].strip()
     if len(baslik) + 9 <= 100:
         baslik += ' #shorts'
-    satir = [u['ad'], ''] + ['✅ ' + m for m in u['maddeler']] + [
+    kimlik = []
+    if u.get('marka'):
+        kimlik.append('Marka: ' + u['marka'])
+    if u.get('kod'):
+        kimlik.append('Stok kodu: ' + u['kod'])
+    if u.get('barkod'):
+        kimlik.append('Barkod: ' + u['barkod'])
+    satir = ['🛒 Satın al / incele: ' + link, '', u['ad'], ''] + ['✅ ' + m for m in u['maddeler']] + \
+        ([''] + [' | '.join(kimlik)] if kimlik else []) + [
         '', '🛒 Ürün sayfası: ' + link,
         '🌐 avmatik.com — ' + ('akvaryum ve balıkçılık malzemeleri' if akvaryum else 'balıkçılık ve akvaryum malzemeleri'),
         '📸 Instagram: https://www.instagram.com/avmatik/',
@@ -532,7 +566,10 @@ def youtube_metni(u):
     kelimeler = ['avmatik', 'akvaryum' if akvaryum else 'balık avı']
     kelimeler += [p.strip() for p in u['kategori'].split('>') if p.strip()]
     kelimeler.append(u['ad'][:60])
-    return baslik[:100], '\n'.join(satir)[:4900], [k[:60] for k in kelimeler][:12]
+    for k in (u.get('kod'), u.get('barkod'), (u.get('marka', '') + ' ' + u.get('kod', '')).strip()):
+        if k and k not in kelimeler:
+            kelimeler.append(k)
+    return baslik[:100], '\n'.join(satir)[:4900], [k[:60] for k in kelimeler][:15]
 
 
 # ---------------------------------------------------------------- ana akış
@@ -544,6 +581,9 @@ def main():
     secilen, gecmis = urun_sec(adet)
     if not secilen:
         raise SystemExit('Uygun ürün bulunamadı')
+    bk = barkodlar()
+    for u in secilen:
+        u['barkod'] = bk.get(u.get('kod', ''), '')
     manifest = []
     for i, u in enumerate(secilen, 1):
         print('[%d] %s (%s)' % (i, u['ad'], u['id']))
