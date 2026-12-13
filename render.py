@@ -242,15 +242,10 @@ def konus_metni(t):
     return re.sub(r'\s+', ' ', t).strip(' .') + '.'
 
 
-KANCA_AKV = ['Akvaryumcular, buna mutlaka bakın!', 'Akvaryumunuz için harika bir seçim!',
-             'Balıklarınız bunu çok sevecek!', 'Akvaryumunuzu bir üst seviyeye taşımaya ne dersiniz?',
-             'Akvaryum tutkunları, bu ürün tam size göre!']
-KANCA_BALIK = ['Balıkçılar, bu ürünü kaçırmayın!', 'Bir sonraki av gününüz için harika bir seçim!',
-               'Oltacılar, buraya bakın!', 'Rastgele! Bugün size çok güzel bir ürünüm var.',
-               'Av çantanızda bu olmalı!']
-KAPANIS = ['Detaylar ve sipariş için avmatik nokta com\'a uğrayın. Abone olmayı da unutmayın!',
-           'Hemen avmatik nokta com\'da inceleyin. Yeni ürünler için abone olun!',
-           'Avmatik nokta com\'da sizi bekliyor. Kanalımıza abone olmayı unutmayın!']
+SLOGAN = 'Avmatik, avcılıktan daha fazlası!'
+KAPANIS = ['Detaylar ve sipariş için avmatik nokta com.',
+           'Tüm detaylar avmatik nokta com\'da.',
+           'İncelemek ve sipariş vermek için avmatik nokta com.']
 
 
 def kisa_ad(ad):
@@ -293,7 +288,7 @@ def senaryo(u):
     rnd = random.Random(u['id'])
     akv = u['kategori'].startswith('Akvaryum')
     ad = konus_metni(kisa_ad(u['ad'])) or kisa_ad(u['ad']) + '.'
-    parcalar = [(rnd.choice(KANCA_AKV if akv else KANCA_BALIK) + ' Karşınızda ' + ad, 'baslik')]
+    parcalar = [(ad, 'baslik')]                    # doğrudan ürün adıyla başlar (kalıp giriş cümlesi yok)
     m = [konus_metni(konus_ozel(x)) for x in u['maddeler']]
     dolu = [i for i, x in enumerate(m) if x]
     for i, x in enumerate(m):
@@ -303,7 +298,7 @@ def senaryo(u):
         if len(dolu) > 2 and i == dolu[-1]:
             x = 'Üstelik ' + kucuk_bas(x)
         parcalar.append((x, 'madde'))
-    parcalar.append((rnd.choice(KAPANIS), 'kapanis'))
+    parcalar.append((rnd.choice(KAPANIS) + ' ' + SLOGAN, 'kapanis'))
     metin, konum = '', []
     for p, tur in parcalar:
         konum.append(len(metin))
@@ -485,8 +480,8 @@ def kapanis_karti(akvaryum):
     y = 560 + beyaz.height + 90
     for metin, fnt, renk in [
         ('avmatik.com', font(FONT_B, 96), TURUNCU),
-        ('Akvaryum ve balıkçılık malzemeleri' if akvaryum else 'Balıkçılık ve akvaryum malzemeleri', font(FONT_S, 46), 'white'),
-        ('Detaylar ve sipariş için siteyi ziyaret edin', font(FONT_S, 40), (200, 210, 225)),
+        ('Avcılıktan daha fazlası', font(FONT_B, 58), 'white'),
+        ('Akvaryum ve balıkçılık malzemeleri' if akvaryum else 'Balıkçılık ve akvaryum malzemeleri', font(FONT_S, 40), (200, 210, 225)),
     ]:
         en = c.textlength(metin, font=fnt)
         c.text(((W - en) / 2, y), metin, font=fnt, fill=renk)
@@ -632,6 +627,7 @@ def youtube_metni(u):
         ([''] + [' | '.join(kimlik)] if kimlik else []) + [
         '', '🛒 Ürün sayfası: ' + link,
         '🌐 avmatik.com — ' + ('akvaryum ve balıkçılık malzemeleri' if akvaryum else 'balıkçılık ve akvaryum malzemeleri'),
+        '✨ ' + SLOGAN,
         '📸 Instagram: https://www.instagram.com/avmatik/',
         '', ' '.join(etiketler(u))]
     kelimeler = ['avmatik', 'akvaryum' if akvaryum else 'balık avı']
