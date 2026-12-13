@@ -9,8 +9,10 @@ AVMATİK SHORTS ÜRETİCİ (ücretsiz, GitHub Actions'ta her sabah çalışır)
 Fiyat YAZILMAZ, siteye hiçbir şey YAZILMAZ; yalnızca okunur.
 Kullanım: python render.py [adet]   (varsayılan 4)
 """
+import array
 import asyncio
 import datetime as dt
+import math
 import html
 import io
 import json
@@ -27,6 +29,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageEnhance
 KOK = os.path.dirname(os.path.abspath(__file__))
 FEED = 'https://www.avmatik.com/xmlexport/export.php?id=9&source=softtr'
 SES = os.environ.get('SES', 'tr-TR-EmelNeural')
+HIZ = os.environ.get('HIZ', '+10%')
 W, H, FPS = 1080, 1920, 30
 TEKRAR_GUN = 120          # aynı ürün en erken kaç gün sonra tekrar videoya girer
 GECMIS = os.path.join(KOK, 'gecmis.json')
@@ -158,9 +161,7 @@ BIRIM = [
 def konus_metni(t):
     # çok sayılı teknik satırlar (ör. "Kapasite: 0,20/230 – 0,25/150 mm") seslendirmede kısaltılır; ekranda tam görünür
     if len(re.findall(r'\d+(?:[.,]\d+)?', t)) > 3:
-        t = t.split(':')[0] if ':' in t else ''
-        if not t:
-            return ''
+        return ''
     t = re.sub(r'(\d)\s*\+\s*(\d)', r'\1 artı \2', t)
     t = re.sub(r'\bBB\b', 'bilya', t)
     t = re.sub(r'(\d)[.,](\d)\s*:\s*1\b', r'\1 virgül \2 e bir', t)
@@ -170,23 +171,145 @@ def konus_metni(t):
     return re.sub(r'\s+', ' ', t).strip(' .') + '.'
 
 
-async def _tts(metin, yol):
+KANCA_AKV = ['Akvaryumcular, buna mutlaka bakın!', 'Akvaryumunuz için harika bir seçim!',
+             'Balıklarınız bunu çok sevecek!', 'Akvaryumunuzu bir üst seviyeye taşımaya ne dersiniz?',
+             'Akvaryum tutkunları, bu ürün tam size göre!']
+KANCA_BALIK = ['Balıkçılar, bu ürünü kaçırmayın!', 'Bir sonraki av gününüz için harika bir seçim!',
+               'Oltacılar, buraya bakın!', 'Rastgele! Bugün size çok güzel bir ürünüm var.',
+               'Av çantanızda bu olmalı!']
+KAPANIS = ['Detaylar ve sipariş için avmatik nokta com\'a uğrayın. Abone olmayı da unutmayın!',
+           'Hemen avmatik nokta com\'da inceleyin. Yeni ürünler için abone olun!',
+           'Avmatik nokta com\'da sizi bekliyor. Kanalımıza abone olmayı unutmayın!']
+
+
+def kisa_ad(ad):
+    """Ürün adının teknik değerlerden önceki kısmı (seslendirmede akıcılık için)."""
+    w, out = ad.split(), []
+    for i, k in enumerate(w):
+        if i >= 2 and re.match(r'^\d', k):
+            break
+        out.append(k)
+    return ' '.join(out[:7])
+
+
+def kucuk_bas(t):
+    if not t or t[0].isdigit():
+        return t
+    return {'I': 'ı', 'İ': 'i'}.get(t[0], t[0].lower()) + t[1:]
+
+
+def senaryo(u):
+    """Tek parça, akıcı anlatım metni ve her bölümün metindeki başlangıç konumu."""
+    rnd = random.Random(u['id'])
+    akv = u['kategori'].startswith('Akvaryum')
+    ad = konus_metni(kisa_ad(u['ad'])) or kisa_ad(u['ad']) + '.'
+    parcalar = [(rnd.choice(KANCA_AKV if akv else KANCA_BALIK) + ' Karşınızda ' + ad, 'baslik')]
+    m = [konus_metni(x) for x in u['maddeler']]
+    dolu = [i for i, x in enumerate(m) if x]
+    for i, x in enumerate(m):
+        if not x:
+            parcalar.append(('', 'madde'))
+            continue
+        if len(dolu) > 2 and i == dolu[-1]:
+            x = 'Üstelik ' + kucuk_bas(x)
+        parcalar.append((x, 'madde'))
+    parcalar.append((rnd.choice(KAPANIS), 'kapanis'))
+    metin, konum = '', []
+    for p, tur in parcalar:
+        konum.append(len(metin))
+        if p:
+            metin += p + ' '
+    return metin.strip(), konum
+
+
+async def _tts_akis(metin, mp3):
     import edge_tts
-    await edge_tts.Communicate(metin, SES, rate='+6%').save(yol)
+    c = edge_tts.Communicate(metin, SES, rate=HIZ, boundary='WordBoundary')
+    kelimeler = []
+    with open(mp3, 'wb') as f:
+        async for ch in c.stream():
+            if ch['type'] == 'audio':
+                f.write(ch['data'])
+            elif ch['type'] == 'WordBoundary':
+                kelimeler.append((ch['offset'] / 1e7, ch['text']))
+    return kelimeler
 
 
-def wav_yap(metin, yol):
-    """Metni 24 kHz mono WAV'a çevirir; başarısızsa None (video sessiz üretilir)."""
-    mp3 = yol + '.mp3'
+def seslendir(metin, konum, wav):
+    """Metni tek seferde seslendirir. (süre, bölüm başlangıç saniyeleri) ya da hata olursa None."""
     for _ in range(3):
         try:
-            asyncio.run(_tts(metin, mp3))
-            subprocess.run([FF, '-y', '-loglevel', 'error', '-i', mp3, '-ar', '24000', '-ac', '1', yol], check=True)
-            with wave.open(yol) as w:
-                return w.getnframes() / w.getframerate()
+            kelimeler = asyncio.run(_tts_akis(metin, wav + '.mp3'))
+            subprocess.run([FF, '-y', '-loglevel', 'error', '-i', wav + '.mp3', '-ar', '24000', '-ac', '1', wav], check=True)
+            with wave.open(wav) as w:
+                sure = w.getnframes() / w.getframerate()
+            # kelime zamanlarını metindeki konumlara eşle
+            zaman, imlec = [], 0
+            for t, k in kelimeler:
+                j = metin.find(k, imlec)
+                if j >= 0:
+                    zaman.append((j, t)); imlec = j + len(k)
+            baslar = []
+            for b in konum:
+                aday = [t for j, t in zaman if j >= b]
+                baslar.append(aday[0] if aday else (baslar[-1] + 2 if baslar else 0))
+            baslar[0] = 0.0
+            return sure, baslar
         except Exception as e:
             print('  ses hatası:', e)
     return None
+
+
+def muzik(sure, sr=24000):
+    """Telifsiz, kod ile üretilen hafif ve neşeli fon müziği (pad + arpej + yumuşak vuruş)."""
+    bpm, n = 104.0, int(sure * sr)
+    vurus = 60.0 / bpm
+    akorlar = [(261.63, 329.63, 392.00), (196.00, 246.94, 293.66), (220.00, 261.63, 329.63), (174.61, 220.00, 261.63)]
+    out = [0.0] * n
+    tau = 2 * math.pi
+    for i in range(n):
+        t = i / sr
+        olcu = int(t / (vurus * 4)) % 4
+        a = akorlar[olcu]
+        # pad
+        v = sum(math.sin(tau * f * 0.5 * t) for f in a) * 0.035
+        # arpej (sekizlik notalar)
+        sekiz = t / (vurus / 2)
+        nota = a[int(sekiz) % 3] * (2 if int(sekiz) % 6 >= 3 else 1)
+        dt = (sekiz - int(sekiz)) * vurus / 2
+        v += (math.sin(tau * nota * t) + 0.25 * math.sin(tau * nota * 2 * t)) * 0.07 * math.exp(-dt * 9)
+        # yumuşak vuruş (1. ve 3. vuruş)
+        dv = (t % (vurus * 2))
+        if dv < 0.15:
+            v += math.sin(tau * (110 - 300 * dv) * dv) * 0.18 * math.exp(-dv * 25)
+        out[i] = v
+    gir, cik = int(0.6 * sr), int(1.2 * sr)
+    for i in range(min(gir, n)):
+        out[i] *= i / gir
+    for i in range(min(cik, n)):
+        out[n - 1 - i] *= i / cik
+    return out
+
+
+def ses_izi(ses_wav, sure, yol, sesli):
+    """Konuşma + fon müziğini karıştırıp yol'a yazar (24 kHz mono)."""
+    sr = 24000
+    n = int(sure * sr)
+    fon = muzik(sure, sr)
+    konusma = [0.0] * n
+    if sesli:
+        with wave.open(ses_wav) as w:
+            ham = w.readframes(w.getnframes())
+        arr = array.array('h', ham)
+        bas = int(0.25 * sr)
+        for i, s in enumerate(arr):
+            if bas + i < n:
+                konusma[bas + i] = s / 32768.0
+    fon_seviye = 0.55 if sesli else 1.0
+    with wave.open(yol, 'wb') as c:
+        c.setnchannels(1); c.setsampwidth(2); c.setframerate(sr)
+        c.writeframes(array.array('h', (max(-32767, min(32767, int((konusma[i] + fon[i] * fon_seviye) * 30000)))
+                                        for i in range(n))).tobytes())
 
 
 # ---------------------------------------------------------------- görsel
@@ -290,49 +413,30 @@ def kapanis_karti(akvaryum):
 
 def video_uret(u, klasor, sira):
     akvaryum = u['kategori'].startswith('Akvaryum')
-    ses_dosyalari, sureler = [], []
-    parcalar = [konus_metni(u['ad'])] + [konus_metni(m) for m in u['maddeler']] + \
-               ['Detaylar ve sipariş için avmatik nokta com. Abone olmayı unutmayın!']
-    for i, metin in enumerate(parcalar):
-        yol = os.path.join(klasor, 'tmp_%d_%d.wav' % (sira, i))
-        if not metin:                                  # seslendirilmeyen satır: kısa sessiz bekleme
-            ses_dosyalari.append(None); sureler.append(2.2)
-            continue
-        d = wav_yap(metin, yol)
-        ses_dosyalari.append(yol if d else None)
-        sureler.append(d)
-    sesli = all(sureler)
-    if not sesli:
-        sureler = [2.6] + [3.2] * len(u['maddeler']) + [3.0]
-    bosluk = 0.35
-    baslar, t = [], 0.3
-    for d in sureler:
-        baslar.append(t)
-        t += d + bosluk
-    toplam = min(t + 0.6, 59)
-
-    # ses izi
+    metin, konum = senaryo(u)
+    print('    anlatım:', metin)
+    konusma_wav = os.path.join(klasor, 'tmp_%d_konusma.wav' % sira)
+    sonuc = seslendir(metin, konum, konusma_wav)
+    sesli = sonuc is not None
+    if sesli:
+        sure, baslar = sonuc
+        baslar = [b + 0.25 for b in baslar]          # konuşma 0,25 sn gecikmeli başlar
+        toplam = min(sure + 0.25 + 1.0, 59)
+    else:
+        baslar, t = [], 0.3
+        for d in [2.6] + [3.2] * len(u['maddeler']) + [3.0]:
+            baslar.append(t); t += d
+        toplam = t + 0.6
     ses_yol = os.path.join(klasor, 'tmp_%d_ses.wav' % sira)
-    with wave.open(ses_yol, 'wb') as cikis:
-        cikis.setnchannels(1); cikis.setsampwidth(2); cikis.setframerate(24000)
-        yazilan = 0
-        for bas, yol in zip(baslar, ses_dosyalari):
-            hedef = int(bas * 24000)
-            if hedef > yazilan:
-                cikis.writeframes(b'\0\0' * (hedef - yazilan)); yazilan = hedef
-            if sesli and yol:
-                with wave.open(yol) as w:
-                    kare = w.readframes(w.getnframes())
-                cikis.writeframes(kare); yazilan += len(kare) // 2
-        son = int(toplam * 24000)
-        if son > yazilan:
-            cikis.writeframes(b'\0\0' * (son - yazilan))
+    ses_izi(konusma_wav, toplam, ses_yol, sesli)
+    ses_dosyalari = [konusma_wav]
 
     kare_al = kare_uretici(u, baslar, toplam, akvaryum)
     out = os.path.join(klasor, '%d.mp4' % sira)
     komut = [FF, '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % (W, H),
              '-r', str(FPS), '-i', '-', '-i', ses_yol, '-c:v', 'libx264', '-preset', 'medium', '-crf', '24',
-             '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', out]
+             '-pix_fmt', 'yuv420p', '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11', '-ar', '48000',
+             '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', out]
     p = subprocess.Popen(komut, stdin=subprocess.PIPE)
     for f in range(int(toplam * FPS)):
         p.stdin.write(kare_al(f / FPS).tobytes())

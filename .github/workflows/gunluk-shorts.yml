@@ -34,6 +34,8 @@ jobs:
       - name: Videoları üret
         env:
           FFMPEG: ffmpeg
+          SES: tr-TR-EmelNeural      # seslendirme sesi
+          HIZ: '+10%'                # konuşma hızı
         run: |
           export GUN=$(TZ=Europe/Istanbul date +%F)
           echo "GUN=$GUN" >> $GITHUB_ENV
