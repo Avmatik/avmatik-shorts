@@ -6,7 +6,7 @@ on:
   workflow_dispatch:         # GitHub'da "Run workflow" ile elle de çalıştırılabilir
   push:                      # video kodu değişince yeniden üretir (deneme için)
     branches: [main]
-    paths: ['render.py', '.github/workflows/gunluk-shorts.yml']
+    paths: ['render.py', 'zengin.py', '.github/workflows/gunluk-shorts.yml']
 
 permissions:
   contents: write            # gecmis.json kaydı + günlük sürüm (release) için
