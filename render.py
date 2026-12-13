@@ -26,6 +26,8 @@ import wave
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageEnhance
 
+import zengin
+
 KOK = os.path.dirname(os.path.abspath(__file__))
 FEED = 'https://www.avmatik.com/xmlexport/export.php?id=9&source=softtr'
 SES = os.environ.get('SES', 'tr-TR-EmelNeural')
@@ -96,19 +98,33 @@ def gtin_gecerli(k):
     return (10 - toplam % 10) % 10 == d[-1]
 
 
-def barkodlar():
-    """SoftTr id=5 feed'inden stok kodu -> geçerli barkod eşlemesi (alınamazsa boş)."""
-    try:
-        xml = indir('https://www.avmatik.com/xmlexport/export.php?id=5', 300).decode('utf-8', 'replace')
-    except Exception as e:
-        print('  barkod feed alınamadı:', e)
+def html_metin(s):
+    s = re.sub(r'<br\s*/?>|</p>|</li>|</h\d>|</div>', '\n', s or '', flags=re.I)
+    s = html.unescape(re.sub(r'<[^>]+>', ' ', s)).replace('\xa0', ' ')
+    return re.sub(r'[ \t]+', ' ', s)
+
+
+def urun5():
+    """SoftTr id=5 feed'i: stok kodu -> {barkod (yalnız geçerli), açıklama metni, ek resimler}. Alınamazsa boş."""
+    xml = None
+    for _ in range(2):
+        try:
+            xml = indir('https://www.avmatik.com/xmlexport/export.php?id=5', 300).decode('utf-8', 'replace')
+            break
+        except Exception as e:
+            print('  id=5 feed alınamadı:', e)
+    if not xml:
         return {}
     out = {}
     for b in re.findall(r'<Urun>([\s\S]*?)</Urun>', xml):
-        kod, bar = etiket(b, 'Kod'), etiket(b, 'Barkod')
-        if kod and gtin_gecerli(bar):
-            out[kod] = bar
-    print('  barkod eşlemesi:', len(out))
+        kod = etiket(b, 'Kod')
+        if not kod:
+            continue
+        bar = etiket(b, 'Barkod')
+        out[kod] = {'barkod': bar if gtin_gecerli(bar) else '',
+                    'aciklama': html_metin(etiket(b, 'Aciklama')),
+                    'resimler': [r for r in (etiket(b, 'Resim%d' % i) for i in range(1, 6)) if r.startswith('http')]}
+    print('  id=5 ürün bilgisi:', len(out))
     return out
 
 
@@ -136,10 +152,12 @@ def gorsel_ac(url):
     return im if min(im.size) >= 350 else None
 
 
-def urun_sec(adet):
+def urun_sec(adet, d5=None):
+    d5 = d5 or {}
     gecmis = json.load(open(GECMIS, encoding='utf-8')) if os.path.exists(GECMIS) else {}
     sinir = (dt.date.today() - dt.timedelta(days=TEKRAR_GUN)).isoformat()
-    tum = [u for u in feed_oku() if u['stokta'] and u['link'] and u['gorsel']
+    feed = feed_oku()
+    tum = [u for u in feed if u['stokta'] and u['link'] and u['gorsel']
            and gecmis.get(u['id'], '0000') < sinir]
     random.seed(dt.date.today().isoformat())
     random.shuffle(tum)
@@ -152,7 +170,14 @@ def urun_sec(adet):
         while kume[kat]:
             u = kume[kat].pop()
             maddeler = hizli_bakis(u['link'])
-            if len(maddeler) < 2:
+            if len(maddeler) < 2 and u['kategori'].startswith('Balık Avı > Suni Yemler'):
+                # suni yemlerde Hızlı Bakış yoksa: açıklamadaki teknik bilgiler + av türleri
+                ack = d5.get(u.get('kod', ''), {}).get('aciklama', '')
+                maddeler = zengin.suni_yem_ozellik(u, ack)
+                tur = zengin.av_bilgisi(u, ack)
+                if len(maddeler) + bool(tur[0]) + bool(tur[1]) < 2:
+                    continue
+            elif len(maddeler) < 2:
                 continue
             im = gorsel_ac(u['gorsel'])
             if im is None:
@@ -160,7 +185,27 @@ def urun_sec(adet):
             u['maddeler'], u['im'] = maddeler, im
             secilen.append(u)
             break
-    return secilen, gecmis
+    return secilen, gecmis, feed
+
+
+def ayni_resim(a, b):
+    """İki görsel neredeyse aynı mı (ana resim ek resimlerde tekrar edebiliyor)."""
+    x, y = a.convert('L').resize((16, 16)), b.convert('L').resize((16, 16))
+    return sum(abs(p - q) for p, q in zip(x.getdata(), y.getdata())) / 256 < 6
+
+
+def ek_resimler(u, urls):
+    out = []
+    for url in urls:
+        if len(out) >= 3:
+            break
+        if url == u['gorsel']:
+            continue
+        im = gorsel_ac(url)
+        if im is None or ayni_resim(im, u['im']) or any(ayni_resim(im, o) for o in out):
+            continue
+        out.append(im)
+    return out
 
 
 # ---------------------------------------------------------------- seslendirme
@@ -224,13 +269,32 @@ def kucuk_bas(t):
     return {'I': 'ı', 'İ': 'i'}.get(t[0], t[0].lower()) + t[1:]
 
 
+def konus_ozel(x):
+    """Kategoriye özel ek maddeleri doğal cümleye çevirir (ekranda kısa, seste akıcı)."""
+    m = re.match(r'(Deniz|Tatlı su): (.+)$', x)
+    if m:
+        adlar = [a.strip().lower() for a in m.group(2).split(',')]
+        yer = 'Denizde' if m.group(1) == 'Deniz' else 'Tatlı suda'
+        return yer + ' ' + zengin.liste_metni(adlar) + ' avında kullanılabilir'
+    if x.endswith(' seçenekleri'):
+        return x.replace(' (açık)', '').replace(' seçenekleri', ' seçenekleriyle satın alabilirsiniz')
+    m = re.match(r'(\d+)–(\d+) litre akvaryumlar için$', x)
+    if m:
+        return '%s ile %s litre arası akvaryumlar için uygundur' % m.groups()
+    if re.search(r'(litreye kadar|cm) akvaryumlar için$', x):
+        return x.replace('–', ' ile ') + ' uygundur'
+    if x.endswith(' için') and not re.search(r'\d', x):
+        return x + ' uygundur'
+    return x
+
+
 def senaryo(u):
     """Tek parça, akıcı anlatım metni ve her bölümün metindeki başlangıç konumu."""
     rnd = random.Random(u['id'])
     akv = u['kategori'].startswith('Akvaryum')
     ad = konus_metni(kisa_ad(u['ad'])) or kisa_ad(u['ad']) + '.'
     parcalar = [(rnd.choice(KANCA_AKV if akv else KANCA_BALIK) + ' Karşınızda ' + ad, 'baslik')]
-    m = [konus_metni(x) for x in u['maddeler']]
+    m = [konus_metni(konus_ozel(x)) for x in u['maddeler']]
     dolu = [i for i, x in enumerate(m) if x]
     for i, x in enumerate(m):
         if not x:
@@ -496,7 +560,8 @@ def kare_uretici(u, baslar, toplam, akvaryum):
         ty += 72
     taban = taban.convert('RGB')
 
-    urun_kart = kart(u['im'], 780)
+    kartlar = [kart(im, 780) for im in [u['im']] + list(u.get('ekler') or [])]
+    dilim = max(1.0, baslar[-1] / len(kartlar))           # resimler kapanış kartına kadar eşit sürelerle döner
     maddeler = [madde_gorseli(x) for x in u['maddeler']]
     my, konum = ty + 30, []
     for g in maddeler:
@@ -506,9 +571,14 @@ def kare_uretici(u, baslar, toplam, akvaryum):
 
     def kare_al(t):
         kare = taban.copy()
-        z = 1 + 0.07 * (t / toplam)                       # yavaş yakınlaşma
+        sira = min(int(t / dilim), len(kartlar) - 1)
+        yerel = t - sira * dilim
+        z = 1 + 0.06 * min(1.0, yerel / dilim)             # her resimde yavaş yakınlaşma
         boy = int(780 * z)
-        kk = urun_kart.resize((boy, boy), Image.BILINEAR)
+        kk = kartlar[sira].resize((boy, boy), Image.BILINEAR)
+        if sira > 0 and yerel < 0.4:                       # önceki resimden yumuşak geçiş
+            onceki = kartlar[sira - 1].resize((boy, boy), Image.BILINEAR)
+            kk = Image.blend(onceki, kk, yerel / 0.4)
         kare.paste(kk, ((W - boy) // 2, 635 - boy // 2), kk)
         for i, g in enumerate(maddeler):
             bas = baslar[i + 1]
@@ -558,6 +628,7 @@ def youtube_metni(u):
     if u.get('barkod'):
         kimlik.append('Barkod: ' + u['barkod'])
     satir = ['🛒 Satın al / incele: ' + link, '', u['ad'], ''] + ['✅ ' + m for m in u['maddeler']] + \
+        ([''] + u['bilgi'] if u.get('bilgi') else []) + \
         ([''] + [' | '.join(kimlik)] if kimlik else []) + [
         '', '🛒 Ürün sayfası: ' + link,
         '🌐 avmatik.com — ' + ('akvaryum ve balıkçılık malzemeleri' if akvaryum else 'balıkçılık ve akvaryum malzemeleri'),
@@ -578,12 +649,18 @@ def main():
     gun = os.environ.get('GUN') or dt.datetime.utcnow().strftime('%Y-%m-%d')
     klasor = os.path.join(KOK, 'cikti', gun)
     os.makedirs(klasor, exist_ok=True)
-    secilen, gecmis = urun_sec(adet)
+    d5 = urun5()
+    secilen, gecmis, feed = urun_sec(adet, d5)
     if not secilen:
         raise SystemExit('Uygun ürün bulunamadı')
-    bk = barkodlar()
     for u in secilen:
-        u['barkod'] = bk.get(u.get('kod', ''), '')
+        bilgi5 = d5.get(u.get('kod', ''), {})
+        u['barkod'] = bilgi5.get('barkod', '')
+        ek, u['bilgi'] = zengin.zenginlestir(u, feed, bilgi5.get('aciklama', ''))
+        if ek:                                  # ekranda en fazla 4 madde: Hızlı Bakış + kategoriye özel bilgi
+            u['maddeler'] = u['maddeler'][:max(2, 4 - len(ek))] + ek[:2]
+        u['ekler'] = ek_resimler(u, bilgi5.get('resimler', []))
+        print('    ek bilgi:', ek, '| ek resim:', len(u['ekler']))
     manifest = []
     for i, u in enumerate(secilen, 1):
         print('[%d] %s (%s)' % (i, u['ad'], u['id']))
