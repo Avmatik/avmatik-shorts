@@ -243,6 +243,11 @@ def konus_metni(t):
 
 
 SLOGAN = 'Avmatik, avcılıktan daha fazlası!'
+GONDERIM = 'Stoktan aynı gün gönderim'          # kullanıcı bilgisi (2026-12-13); videodaki ürünler hep stokta seçilir
+# Fiyat iddiası yalnızca mağazada gerçekten karşılığı varsa: workflow'da FIYAT_SATIRI ile açılır (boşsa kullanılmaz)
+FIYAT_SATIRI = os.environ.get('FIYAT_SATIRI', '').strip()
+TAKIP = 'Kampanya ve indirimlerden haberdar olmak için bizi takip edin'
+TAKIP_ARALIK = 12                                 # kullanıcı isteği: 10-15 videoda bir
 KAPANIS = ['Detaylar ve sipariş için avmatik nokta com.',
            'Tüm detaylar avmatik nokta com\'da.',
            'İncelemek ve sipariş vermek için avmatik nokta com.']
@@ -288,7 +293,7 @@ def senaryo(u):
     rnd = random.Random(u['id'])
     akv = u['kategori'].startswith('Akvaryum')
     ad = konus_metni(kisa_ad(u['ad'])) or kisa_ad(u['ad']) + '.'
-    parcalar = [(ad, 'baslik')]                    # doğrudan ürün adıyla başlar (kalıp giriş cümlesi yok)
+    parcalar = [('Günün ürünü: ' + ad, 'baslik')]   # doğrudan ürünle başlar (kalıp giriş cümlesi yok)
     m = [konus_metni(konus_ozel(x)) for x in u['maddeler']]
     dolu = [i for i, x in enumerate(m) if x]
     for i, x in enumerate(m):
@@ -298,7 +303,12 @@ def senaryo(u):
         if len(dolu) > 2 and i == dolu[-1]:
             x = 'Üstelik ' + kucuk_bas(x)
         parcalar.append((x, 'madde'))
-    parcalar.append((rnd.choice(KAPANIS) + ' ' + SLOGAN, 'kapanis'))
+    son = [rnd.choice(KAPANIS), GONDERIM + '.']
+    if FIYAT_SATIRI:
+        son.append(FIYAT_SATIRI.rstrip('.') + '.')
+    if u.get('takip'):                              # yalnızca her TAKIP_ARALIK videoda bir
+        son.append(TAKIP + '.')
+    parcalar.append((' '.join(son + [SLOGAN]), 'kapanis'))
     metin, konum = '', []
     for p, tur in parcalar:
         konum.append(len(metin))
@@ -476,8 +486,8 @@ def kapanis_karti(akvaryum):
     ImageDraw.Draw(m).rounded_rectangle((0, 0, beyaz.width - 1, beyaz.height - 1), 40, fill=255)
     beyaz.putalpha(m)
     beyaz.alpha_composite(lg, (50, 40))
-    g.alpha_composite(beyaz, ((W - beyaz.width) // 2, 560))
-    y = 560 + beyaz.height + 90
+    g.alpha_composite(beyaz, ((W - beyaz.width) // 2, 470))
+    y = 470 + beyaz.height + 80
     for metin, fnt, renk in [
         ('avmatik.com', font(FONT_B, 96), TURUNCU),
         ('Avcılıktan daha fazlası', font(FONT_B, 58), 'white'),
@@ -486,6 +496,13 @@ def kapanis_karti(akvaryum):
         en = c.textlength(metin, font=fnt)
         c.text(((W - en) / 2, y), metin, font=fnt, fill=renk)
         y += fnt.size + 40
+    # gönderim etiketi
+    fnt = font(FONT_B, 44)
+    en = c.textlength(GONDERIM, font=fnt)
+    x0 = (W - en - 90) / 2
+    c.rounded_rectangle((x0, y + 10, x0 + en + 90, y + 100), 45, fill=(22, 163, 74))
+    c.text((x0 + 45, y + 27), GONDERIM, font=fnt, fill='white')
+    y += 110
     # abone ol düğmesi
     fnt = font(FONT_B, 50)
     yazi = 'ABONE OL'
@@ -563,6 +580,13 @@ def kare_uretici(u, baslar, toplam, akvaryum):
         konum.append(my); my += g.height + 18
     kapanis = kapanis_karti(akvaryum)
     kapanis_bas = baslar[-1]
+    # "GÜNÜN ÜRÜNÜ" etiketi (ürün kartının üst kenarında)
+    fg = font(FONT_B, 40)
+    en = int(ImageDraw.Draw(Image.new('RGB', (1, 1))).textlength('GÜNÜN ÜRÜNÜ', font=fg))
+    rozet_gun = Image.new('RGBA', (en + 70, 66), (0, 0, 0, 0))
+    rc = ImageDraw.Draw(rozet_gun)
+    rc.rounded_rectangle((0, 0, en + 69, 65), 33, fill=TURUNCU)
+    rc.text((35, 8), 'GÜNÜN ÜRÜNÜ', font=fg, fill='white')
 
     def kare_al(t):
         kare = taban.copy()
@@ -575,6 +599,7 @@ def kare_uretici(u, baslar, toplam, akvaryum):
             onceki = kartlar[sira - 1].resize((boy, boy), Image.BILINEAR)
             kk = Image.blend(onceki, kk, yerel / 0.4)
         kare.paste(kk, ((W - boy) // 2, 635 - boy // 2), kk)
+        kare.paste(rozet_gun, ((W - rozet_gun.width) // 2, 205), rozet_gun)
         for i, g in enumerate(maddeler):
             bas = baslar[i + 1]
             if t < bas:
@@ -627,6 +652,8 @@ def youtube_metni(u):
         ([''] + [' | '.join(kimlik)] if kimlik else []) + [
         '', '🛒 Ürün sayfası: ' + link,
         '🌐 avmatik.com — ' + ('akvaryum ve balıkçılık malzemeleri' if akvaryum else 'balıkçılık ve akvaryum malzemeleri'),
+        '🚚 ' + GONDERIM] + (['🏷️ ' + FIYAT_SATIRI] if FIYAT_SATIRI else []) + \
+        (['🔔 ' + TAKIP + '!'] if u.get('takip') else []) + [
         '✨ ' + SLOGAN,
         '📸 Instagram: https://www.instagram.com/avmatik/',
         '', ' '.join(etiketler(u))]
@@ -649,6 +676,10 @@ def main():
     secilen, gecmis, feed = urun_sec(adet, d5)
     if not secilen:
         raise SystemExit('Uygun ürün bulunamadı')
+    sayac = gecmis.get('_video_sayaci', 0)          # toplam üretilen video sayısı (takip cümlesi aralığı için)
+    for i, u in enumerate(secilen):
+        u['takip'] = (sayac + i + 1) % TAKIP_ARALIK == 0
+    gecmis['_video_sayaci'] = sayac + len(secilen)
     for u in secilen:
         bilgi5 = d5.get(u.get('kod', ''), {})
         u['barkod'] = bilgi5.get('barkod', '')
