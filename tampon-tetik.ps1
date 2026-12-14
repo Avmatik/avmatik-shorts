@@ -1,4 +1,4 @@
-# Bilgisayar açıkken çalışır (Windows Görev Zamanlayıcı: oturum açılınca + 2 saatte bir).
+﻿# Bilgisayar açıkken çalışır (Windows Görev Zamanlayıcı: oturum açılınca + 2 saatte bir).
 # Bugün + 2 günün Shorts sürümlerinden biri eksikse GitHub'daki üretimi başlatır.
 # Bilgisayar kapalıyken GitHub kendi zamanlamasıyla (günde 4 deneme) üretmeye devam eder;
 # bu betik yalnızca ek güvence. Anahtar saklamaz: Git'in kayıtlı GitHub oturumunu kullanır.
@@ -8,8 +8,9 @@ $gunluk = Join-Path $PSScriptRoot 'tampon-tetik.log'
 function Yaz($m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $gunluk -Encoding utf8 }
 
 try {
-    $cred = "protocol=https`nhost=github.com`n`n" | git credential fill 2>$null
-    $token = ($cred | Where-Object { $_ -like 'password=*' }) -replace '^password=', ''
+    # PowerShell 5.1'in boru hattı git'e satırları bozuk iletiyor; Git'in kendi bash'i üzerinden okunur
+    $cred = & "$env:ProgramFiles\Git\bin\bash.exe" -c "printf 'protocol=https\nhost=github.com\n\n' | git credential fill"
+    $token = "$(($cred | Where-Object { $_ -like 'password=*' } | Select-Object -First 1) -replace '^password=', '')".Trim()
     if (-not $token) { Yaz 'GitHub oturumu bulunamadı'; exit 1 }
     $h = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json'; 'User-Agent' = 'avmatik-tampon' }
 
