@@ -1,3 +1,7 @@
 cikti/
 __pycache__/
 *.pyc
+
+tiktok-yukle/*
+!tiktok-yukle/hazirla.py
+kanal/tiktok-demo.mp4
