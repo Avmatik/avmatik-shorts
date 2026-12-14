@@ -5,3 +5,5 @@ __pycache__/
 tiktok-yukle/*
 !tiktok-yukle/hazirla.py
 kanal/tiktok-demo.mp4
+
+tampon-tetik.log

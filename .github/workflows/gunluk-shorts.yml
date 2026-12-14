@@ -1,10 +1,21 @@
 name: Günlük Shorts videoları
 
+# 3 GÜNLÜK TAMPON: her çalıştırma bugün + sonraki 2 günün sürümlerine (gun-YYYY-MM-DD) bakar,
+# eksik olan günleri üretir. Var olan sürüme dokunmaz (yüklemesi başlamış videolar değişmez).
+# Böylece bir gün GitHub zamanlaması kaçsa bile paylaşımlar 3 gün boyunca aksamaz.
 on:
-  schedule:
-    - cron: '0 3 * * *'     # her gün 06:00 (Türkiye saati) — 4 video üretir
-  workflow_dispatch:         # GitHub'da "Run workflow" ile elle de çalıştırılabilir
-  push:                      # video kodu değişince yeniden üretir (deneme için)
+  schedule:                  # dakikalar bilerek "tam saat" değil: GitHub tam saatlerde zamanlamayı geciktirip atlayabiliyor
+    - cron: '23 1 * * *'     # 04:23 TR
+    - cron: '41 7 * * *'     # 10:41 TR (yedek)
+    - cron: '17 13 * * *'    # 16:17 TR (yedek)
+    - cron: '53 19 * * *'    # 22:53 TR (yedek)
+  workflow_dispatch:         # GitHub'da "Run workflow" ile ya da bilgisayardaki tetikleyiciyle çalışır
+    inputs:
+      yenile:
+        description: 'Yarın ve sonrasının videolarını yeni kodla baştan üret (bugünkülere dokunulmaz)'
+        type: boolean
+        default: false
+  push:                      # video kodu değişince eksik günleri tamamlar
     branches: [main]
     paths: ['render.py', 'zengin.py', '.github/workflows/gunluk-shorts.yml']
 
@@ -18,46 +29,73 @@ concurrency:
 jobs:
   uret:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
+      - name: Eksik günleri bul (bugün + 2 gün)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YENILE: ${{ inputs.yenile }}
+        run: |
+          VAR=$(gh release list --limit 100 --json tagName -q '.[].tagName')
+          EKSIK=""
+          for i in 0 1 2; do
+            g=$(TZ=Europe/Istanbul date -d "+$i day" +%F)
+            if [ "$YENILE" = "true" ] && [ "$i" -gt 0 ]; then
+              gh release delete "gun-$g" --cleanup-tag -y 2>/dev/null || true
+              EKSIK="$EKSIK $g"
+            elif ! echo "$VAR" | grep -qx "gun-$g"; then
+              EKSIK="$EKSIK $g"
+            fi
+          done
+          echo "Eksik günler:${EKSIK:- yok}"
+          echo "EKSIK=$EKSIK" >> $GITHUB_ENV
+
       - uses: actions/setup-python@v5
+        if: env.EKSIK != ''
         with:
           python-version: '3.12'
 
       - name: Paketler
+        if: env.EKSIK != ''
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
           pip install -q pillow edge-tts
 
-      - name: Videoları üret
+      - name: Eksik günlerin videolarını üret ve yayınla
+        if: env.EKSIK != ''
         env:
           FFMPEG: ffmpeg
           SES: tr-TR-EmelNeural      # seslendirme sesi
           HIZ: '+10%'                # konuşma hızı
+          GH_TOKEN: ${{ github.token }}
         run: |
-          export GUN=$(TZ=Europe/Istanbul date +%F)
-          echo "GUN=$GUN" >> $GITHUB_ENV
-          python render.py 4
+          git config user.name "avmatik-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          HATA=0
+          for GUN in $EKSIK; do
+            echo "::group::$GUN"
+            if GUN=$GUN python render.py 4; then
+              gh release delete "gun-$GUN" --cleanup-tag -y 2>/dev/null || true
+              gh release create "gun-$GUN" cikti/$GUN/*.mp4 cikti/$GUN/manifest.json \
+                --title "Shorts $GUN" --notes "Otomatik üretilen günlük Shorts videoları" --latest=false \
+                && { git add gecmis.json; git commit -q -m "Shorts $GUN [skip ci]" || true; } \
+                || HATA=1
+            else
+              echo "::error::$GUN üretilemedi"; HATA=1
+            fi
+            echo "::endgroup::"
+          done
+          git push || { git pull --rebase -q && git push; } || HATA=1
+          exit $HATA
 
-      - name: Günlük sürümü yayınla (videolar + manifest.json)
+      - name: 10 günden eski sürümleri temizle
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete "gun-$GUN" --cleanup-tag -y 2>/dev/null || true
-          gh release create "gun-$GUN" cikti/$GUN/*.mp4 cikti/$GUN/manifest.json \
-            --title "Shorts $GUN" --notes "Otomatik üretilen günlük Shorts videoları" --latest
-          # 10 günden eski sürümleri temizle (depo şişmesin)
           SINIR=$(date -d '10 days ago' +%F)
           gh release list --limit 100 --json tagName -q '.[].tagName' | while read t; do
             d=${t#gun-}; [[ "$d" < "$SINIR" ]] && gh release delete "$t" --cleanup-tag -y || true
           done
-
-      - name: Geçmişi kaydet (aynı ürün 120 gün tekrar edilmez)
-        run: |
-          git config user.name "avmatik-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add gecmis.json
-          git commit -m "Shorts $GUN" || exit 0
-          git push

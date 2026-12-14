@@ -152,14 +152,15 @@ def gorsel_ac(url):
     return im if min(im.size) >= 350 else None
 
 
-def urun_sec(adet, d5=None):
+def urun_sec(adet, d5=None, gun=None):
     d5 = d5 or {}
+    gun = gun or dt.date.today().isoformat()
     gecmis = json.load(open(GECMIS, encoding='utf-8')) if os.path.exists(GECMIS) else {}
-    sinir = (dt.date.today() - dt.timedelta(days=TEKRAR_GUN)).isoformat()
+    sinir = (dt.date.fromisoformat(gun) - dt.timedelta(days=TEKRAR_GUN)).isoformat()
     feed = feed_oku()
     tum = [u for u in feed if u['stokta'] and u['link'] and u['gorsel']
            and gecmis.get(u['id'], '0000') < sinir]
-    random.seed(dt.date.today().isoformat())
+    random.seed(gun)                                  # ileri tarihli üretimde de her gün farklı ürünler
     random.shuffle(tum)
     kume = {'Akvaryum': [u for u in tum if u['kategori'].startswith('Akvaryum')],
             'Balık Avı': [u for u in tum if not u['kategori'].startswith('Akvaryum')]}
@@ -673,7 +674,7 @@ def main():
     klasor = os.path.join(KOK, 'cikti', gun)
     os.makedirs(klasor, exist_ok=True)
     d5 = urun5()
-    secilen, gecmis, feed = urun_sec(adet, d5)
+    secilen, gecmis, feed = urun_sec(adet, d5, gun)
     if not secilen:
         raise SystemExit('Uygun ürün bulunamadı')
     sayac = gecmis.get('_video_sayaci', 0)          # toplam üretilen video sayısı (takip cümlesi aralığı için)
