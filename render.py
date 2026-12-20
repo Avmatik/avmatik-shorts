@@ -163,7 +163,7 @@ def urun_sec(adet, d5=None, gun=None):
     random.seed(gun)                                  # ileri tarihli üretimde de her gün farklı ürünler
     random.shuffle(tum)
     kume = {'Akvaryum': [u for u in tum if u['kategori'].startswith('Akvaryum')],
-            'Balık Avı': [u for u in tum if not u['kategori'].startswith('Akvaryum')]}
+            'Balık Avı': [u for u in tum if u['kategori'].startswith('Balık Avı')]}   # Kuş vb. paylaşılmaz
     secilen, sira = [], ['Akvaryum', 'Balık Avı'] * adet
     for kat in sira:
         if len(secilen) >= adet:
@@ -618,45 +618,86 @@ def kare_uretici(u, baslar, toplam, akvaryum):
 
 
 # ---------------------------------------------------------------- metinler
+def kucuk(m):
+    """Türkçe küçük harf: İ→i, I→ı (Python'un lower() 'İ'yi 'i̇' yapıyor, eşleşmeler kaçıyordu)."""
+    return m.replace('İ', 'i').replace('I', 'ı').lower()
+
+
+# Alt kategori → özel etiketler (ilk eşleşen kural kazanır). Kod.gs'deki KAT_ETIKET ile aynı tablo.
+AKV_ETIKET = [
+    (r'filtre malzeme', ['#akvaryumfiltresi', '#filtremalzemesi']),
+    (r'filtre', ['#akvaryumfiltresi', '#akvaryumekipmanları']),
+    (r'yemleme', ['#otomatikyemlik', '#akvaryumekipmanları']),
+    (r'yem', ['#balıkyemi', '#akvaryumbalıkları']),
+    (r'co2', ['#bitkiliakvaryum', '#co2']),
+    (r'bitki|toprak|kum|çakıl|kaya', ['#bitkiliakvaryum', '#aquascape']),
+    (r'devirdaim|sirkülasyon', ['#akvaryumpompası', '#akvaryumekipmanları']),
+    (r'hava|kompres', ['#havamotoru', '#akvaryumekipmanları']),
+    (r'ısıtıcı', ['#akvaryumısıtıcı', '#akvaryumekipmanları']),
+    (r'test|ph ', ['#sutesti', '#akvaryumbakımı']),
+    (r'sağlık|bakım|bakteri|düzenleyici', ['#akvaryumbakımı', '#akvaryumbalıkları']),
+    (r'akvaryumlar', ['#akvaryumseti', '#akvaryumbalıkları']),
+    (r'', ['#akvaryumekipmanları', '#akvaryumbakımı']),
+]
+AV_ETIKET = [
+    (r'lrf', ['#lrf', '#spinfishing']),
+    (r'surf', ['#surfcasting', '#surf']),
+    (r'sazan|boilie', ['#sazanavı', '#carpfishing']),
+    (r'jig', ['#jigging', '#lrf']),
+    (r'makine', ['#oltamakinesi', '#balıkçılık']),
+    (r'kamış', ['#oltakamışı', '#balıkçılık']),
+    (r'suni yem', ['#suniyem', '#spinfishing']),
+    (r'örgü', ['#örgüip', '#misina']),
+    (r'misina|çelik tel', ['#misina', '#oltatakımı']),
+    (r'iğne', ['#oltaiğnesi', '#oltatakımı']),
+    (r'şamandıra|fosfor|stopper', ['#şamandıra', '#oltatakımı']),
+    (r'çapari|köstek|takım', ['#çapari', '#oltatakımı']),
+    (r'fırdöndü|halka|klips|kurşun', ['#oltatakımı', '#balıkçılık']),
+    (r'', ['#balıkçılık', '#oltatakımı']),
+]
+
+
+def ana_kategori(u):
+    """'Akvaryum' / 'Balık Avı' / None (iki ana kategori dışındakiler paylaşılmaz)."""
+    k = u['kategori']
+    return 'Akvaryum' if k.startswith('Akvaryum') else 'Balık Avı' if k.startswith('Balık Avı') else None
+
+
+def ozel_etiketler(u):
+    k = kucuk(u['kategori'])
+    tablo = AKV_ETIKET if ana_kategori(u) == 'Akvaryum' else AV_ETIKET
+    return next(e for d, e in tablo if re.search(d, k))
+
+
 def etiketler(u):
-    """En fazla 6 etiket: #shorts + #avmatik + en özel 2 + genel. Az ve isabetli etiket daha iyi dağıtım alır."""
-    k, e, o = u['kategori'].lower(), ['#shorts', '#avmatik'], []
-    if u['kategori'].startswith('Akvaryum'):
-        if 'filtre' in k: o.append('#akvaryumfiltresi')
-        if re.search('yem', k): o.append('#balıkyemi')
-        if re.search('bitki|toprak|kum', k): o += ['#bitkiliakvaryum', '#aquascape']
-        if re.search('motor|kompres|hava', k): o.append('#havamotoru')
-        if re.search('test|bakım|bakteri|sağlık', k): o.append('#akvaryumbakımı')
-        e += o[:2] + ['#akvaryum', '#aquarium']
-    else:
-        if 'makine' in k: o.append('#oltamakinesi')
-        if 'kamış' in k: o.append('#oltakamışı')
-        if re.search('suni|silikon|maket|kaşık', k): o += ['#lrf', '#suniyem']
-        if re.search('misina|ip', k): o.append('#misina')
-        if 'iğne' in k: o.append('#oltaiğnesi')
-        e += o[:2] + ['#balıkavı', '#fishing']
+    """6 etiket: #shorts #avmatik + alt kategoriye özel 2 + ana kategorinin 2 genel etiketi."""
+    genel = ['#akvaryum', '#aquarium'] if ana_kategori(u) == 'Akvaryum' else ['#balıkavı', '#fishing']
+    e = ['#shorts', '#avmatik']
+    for t in ozel_etiketler(u) + genel:
+        if t not in e:
+            e.append(t)
     return e[:6]
 
 
 SORULAR = {
     'filtre': ['Akvaryumunuzda iç filtre mi dış filtre mi kullanıyorsunuz?', 'Filtre süngerini ne sıklıkla yıkıyorsunuz?', 'Kaç litrelik akvaryumunuz var? Yorumlara yazın.'],
     'yem': ['Balıklarınızı günde kaç kez besliyorsunuz?', 'Balıklarınızın en sevdiği yem hangisi?', 'Pul yem mi granül yem mi? Tercihinizi yazın.'],
-    'bitki|toprak|kum': ['Bitkili akvaryumunuz var mı?', 'Akvaryumunuzda en sevdiğiniz bitki hangisi?', 'Kum mu bitki toprağı mı? Siz hangisini kullanıyorsunuz?'],
-    'test|bakım|bakteri|sağlık': ['Su değişimini ne sıklıkla yapıyorsunuz?', 'Su değerlerinizi düzenli ölçüyor musunuz?', 'Akvaryum bakımında en çok neyde zorlanıyorsunuz?'],
+    'bitki|toprak|kum|çakıl|kaya|co2': ['Bitkili akvaryumunuz var mı?', 'Akvaryumunuzda en sevdiğiniz bitki hangisi?', 'Kum mu bitki toprağı mı? Siz hangisini kullanıyorsunuz?'],
+    'test|bakım|bakteri|sağlık|düzenleyici': ['Su değişimini ne sıklıkla yapıyorsunuz?', 'Su değerlerinizi düzenli ölçüyor musunuz?', 'Akvaryum bakımında en çok neyde zorlanıyorsunuz?'],
     'akvaryum': ['Akvaryumunuzda hangi balıklar var? Yorumlara yazın.', 'Kaç litrelik akvaryumunuz var?', 'Akvaryuma ilk ne zaman başladınız?'],
     'makine': ['Spinde hangi makine boyunu tercih ediyorsunuz?', 'Makinenizin bakımını ne sıklıkla yapıyorsunuz?', 'Ön fren mi arka fren mi? Tercihinizi yazın.'],
     'kamış': ['Kamış seçerken neye dikkat ediyorsunuz?', 'Kıyıdan mı tekneden mi avlanıyorsunuz?', 'En sevdiğiniz av noktası neresi? (Şehir yeter 😉)'],
-    'suni|silikon|maket|kaşık': ['LRF’de en çok hangi rengi kullanıyorsunuz?', 'Son avınızı hangi suni yemle aldınız?', 'Levrek için favori sahteniz hangisi?'],
-    'misina|ip': ['Spinde örgü ip mi misina mı?', 'Köstekte kaç numara misina kullanıyorsunuz?', 'İpinizi ne sıklıkla yeniliyorsunuz?'],
+    'suni yem': ['LRF’de en çok hangi rengi kullanıyorsunuz?', 'Son avınızı hangi suni yemle aldınız?', 'Levrek için favori sahteniz hangisi?'],
+    'misina|çelik tel': ['Spinde örgü ip mi misina mı?', 'Köstekte kaç numara misina kullanıyorsunuz?', 'İpinizi ne sıklıkla yeniliyorsunuz?'],
     'av': ['Bu sezon en çok hangi balığı avladınız?', 'Kıyıdan mı tekneden mi avlanıyorsunuz?', 'Av çantanızda olmazsa olmaz ne var?'],
 }
 
 
 def soru(u):
     """Yorum çağrısı: kategoriye göre soru, ürün adına göre sabit seçim."""
-    k, akv = u['kategori'].lower(), u['kategori'].startswith('Akvaryum')
-    anahtarlar = ['filtre', 'yem', 'bitki|toprak|kum', 'test|bakım|bakteri|sağlık', 'akvaryum'] if akv else \
-        ['makine', 'kamış', 'suni|silikon|maket|kaşık', 'misina|ip', 'av']
+    k, akv = kucuk(u['kategori']), ana_kategori(u) == 'Akvaryum'
+    anahtarlar = ['filtre', 'yem', 'bitki|toprak|kum|çakıl|kaya|co2', 'test|bakım|bakteri|sağlık|düzenleyici', 'akvaryum'] if akv else \
+        ['makine', 'kamış', 'suni yem', 'misina|çelik tel', 'av']
     havuz = next(SORULAR[a] for a in anahtarlar if a in ('akvaryum', 'av') or re.search(a, k))
     h = 0
     for c in u['ad']:
