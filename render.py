@@ -619,20 +619,49 @@ def kare_uretici(u, baslar, toplam, akvaryum):
 
 # ---------------------------------------------------------------- metinler
 def etiketler(u):
-    k, e = u['kategori'].lower(), ['#shorts', '#avmatik']
+    """En fazla 6 etiket: #shorts + #avmatik + en özel 2 + genel. Az ve isabetli etiket daha iyi dağıtım alır."""
+    k, e, o = u['kategori'].lower(), ['#shorts', '#avmatik'], []
     if u['kategori'].startswith('Akvaryum'):
-        e += ['#akvaryum', '#aquarium', '#akvaryumbalıkları']
-        if 'filtre' in k: e.append('#akvaryumfiltresi')
-        if re.search('yem', k): e.append('#balıkyemi')
-        if re.search('bitki|toprak|kum', k): e.append('#aquascape')
-        if re.search('motor|kompres|hava', k): e.append('#havamotoru')
+        if 'filtre' in k: o.append('#akvaryumfiltresi')
+        if re.search('yem', k): o.append('#balıkyemi')
+        if re.search('bitki|toprak|kum', k): o += ['#bitkiliakvaryum', '#aquascape']
+        if re.search('motor|kompres|hava', k): o.append('#havamotoru')
+        if re.search('test|bakım|bakteri|sağlık', k): o.append('#akvaryumbakımı')
+        e += o[:2] + ['#akvaryum', '#aquarium']
     else:
-        e += ['#balıkavı', '#balıkçılık', '#fishing', '#olta']
-        if 'makine' in k: e.append('#oltamakinesi')
-        if 'kamış' in k: e.append('#oltakamışı')
-        if re.search('suni|silikon|maket|kaşık', k): e.append('#lrf')
-        if re.search('misina|ip', k): e.append('#misina')
-    return e[:9]
+        if 'makine' in k: o.append('#oltamakinesi')
+        if 'kamış' in k: o.append('#oltakamışı')
+        if re.search('suni|silikon|maket|kaşık', k): o += ['#lrf', '#suniyem']
+        if re.search('misina|ip', k): o.append('#misina')
+        if 'iğne' in k: o.append('#oltaiğnesi')
+        e += o[:2] + ['#balıkavı', '#fishing']
+    return e[:6]
+
+
+SORULAR = {
+    'filtre': ['Akvaryumunuzda iç filtre mi dış filtre mi kullanıyorsunuz?', 'Filtre süngerini ne sıklıkla yıkıyorsunuz?', 'Kaç litrelik akvaryumunuz var? Yorumlara yazın.'],
+    'yem': ['Balıklarınızı günde kaç kez besliyorsunuz?', 'Balıklarınızın en sevdiği yem hangisi?', 'Pul yem mi granül yem mi? Tercihinizi yazın.'],
+    'bitki|toprak|kum': ['Bitkili akvaryumunuz var mı?', 'Akvaryumunuzda en sevdiğiniz bitki hangisi?', 'Kum mu bitki toprağı mı? Siz hangisini kullanıyorsunuz?'],
+    'test|bakım|bakteri|sağlık': ['Su değişimini ne sıklıkla yapıyorsunuz?', 'Su değerlerinizi düzenli ölçüyor musunuz?', 'Akvaryum bakımında en çok neyde zorlanıyorsunuz?'],
+    'akvaryum': ['Akvaryumunuzda hangi balıklar var? Yorumlara yazın.', 'Kaç litrelik akvaryumunuz var?', 'Akvaryuma ilk ne zaman başladınız?'],
+    'makine': ['Spinde hangi makine boyunu tercih ediyorsunuz?', 'Makinenizin bakımını ne sıklıkla yapıyorsunuz?', 'Ön fren mi arka fren mi? Tercihinizi yazın.'],
+    'kamış': ['Kamış seçerken neye dikkat ediyorsunuz?', 'Kıyıdan mı tekneden mi avlanıyorsunuz?', 'En sevdiğiniz av noktası neresi? (Şehir yeter 😉)'],
+    'suni|silikon|maket|kaşık': ['LRF’de en çok hangi rengi kullanıyorsunuz?', 'Son avınızı hangi suni yemle aldınız?', 'Levrek için favori sahteniz hangisi?'],
+    'misina|ip': ['Spinde örgü ip mi misina mı?', 'Köstekte kaç numara misina kullanıyorsunuz?', 'İpinizi ne sıklıkla yeniliyorsunuz?'],
+    'av': ['Bu sezon en çok hangi balığı avladınız?', 'Kıyıdan mı tekneden mi avlanıyorsunuz?', 'Av çantanızda olmazsa olmaz ne var?'],
+}
+
+
+def soru(u):
+    """Yorum çağrısı: kategoriye göre soru, ürün adına göre sabit seçim."""
+    k, akv = u['kategori'].lower(), u['kategori'].startswith('Akvaryum')
+    anahtarlar = ['filtre', 'yem', 'bitki|toprak|kum', 'test|bakım|bakteri|sağlık', 'akvaryum'] if akv else \
+        ['makine', 'kamış', 'suni|silikon|maket|kaşık', 'misina|ip', 'av']
+    havuz = next(SORULAR[a] for a in anahtarlar if a in ('akvaryum', 'av') or re.search(a, k))
+    h = 0
+    for c in u['ad']:
+        h = (h * 31 + ord(c)) % 100000
+    return havuz[h % len(havuz)]
 
 
 def youtube_metni(u):
@@ -655,6 +684,7 @@ def youtube_metni(u):
         '🌐 avmatik.com — ' + ('akvaryum ve balıkçılık malzemeleri' if akvaryum else 'balıkçılık ve akvaryum malzemeleri'),
         '🚚 ' + GONDERIM] + (['🏷️ ' + FIYAT_SATIRI] if FIYAT_SATIRI else []) + \
         (['🔔 ' + TAKIP + '!'] if u.get('takip') else []) + [
+        '💬 ' + soru(u),
         '✨ ' + SLOGAN,
         '📸 Instagram: https://www.instagram.com/avmatik/',
         '', ' '.join(etiketler(u))]
