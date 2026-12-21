@@ -685,6 +685,7 @@ SORULAR = {
     'bitki|toprak|kum|çakıl|kaya|co2': ['Bitkili akvaryumunuz var mı?', 'Akvaryumunuzda en sevdiğiniz bitki hangisi?', 'Kum mu bitki toprağı mı? Siz hangisini kullanıyorsunuz?'],
     'test|bakım|bakteri|sağlık|düzenleyici': ['Su değişimini ne sıklıkla yapıyorsunuz?', 'Su değerlerinizi düzenli ölçüyor musunuz?', 'Akvaryum bakımında en çok neyde zorlanıyorsunuz?'],
     'akvaryum': ['Akvaryumunuzda hangi balıklar var? Yorumlara yazın.', 'Kaç litrelik akvaryumunuz var?', 'Akvaryuma ilk ne zaman başladınız?'],
+    'surf': ['Surfte kaç gram kurşunla atış yapıyorsunuz?', 'Surf için en sevdiğiniz sahil hangisi? (Şehir yeter 😉)', 'Surfte en çok hangi balığı avlıyorsunuz?'],
     'makine': ['Spinde hangi makine boyunu tercih ediyorsunuz?', 'Makinenizin bakımını ne sıklıkla yapıyorsunuz?', 'Ön fren mi arka fren mi? Tercihinizi yazın.'],
     'kamış': ['Kamış seçerken neye dikkat ediyorsunuz?', 'Kıyıdan mı tekneden mi avlanıyorsunuz?', 'En sevdiğiniz av noktası neresi? (Şehir yeter 😉)'],
     'suni yem': ['LRF’de en çok hangi rengi kullanıyorsunuz?', 'Son avınızı hangi suni yemle aldınız?', 'Levrek için favori sahteniz hangisi?'],
@@ -697,7 +698,7 @@ def soru(u):
     """Yorum çağrısı: kategoriye göre soru, ürün adına göre sabit seçim."""
     k, akv = kucuk(u['kategori']), ana_kategori(u) == 'Akvaryum'
     anahtarlar = ['filtre', 'yem', 'bitki|toprak|kum|çakıl|kaya|co2', 'test|bakım|bakteri|sağlık|düzenleyici', 'akvaryum'] if akv else \
-        ['makine', 'kamış', 'suni yem', 'misina|çelik tel', 'av']
+        ['surf', 'makine', 'kamış', 'suni yem', 'misina|çelik tel', 'av']
     havuz = next(SORULAR[a] for a in anahtarlar if a in ('akvaryum', 'av') or re.search(a, k))
     h = 0
     for c in u['ad']:
