@@ -76,7 +76,7 @@ jobs:
           HATA=0
           for GUN in $EKSIK; do
             echo "::group::$GUN"
-            if GUN=$GUN python render.py 4; then
+            if GUN=$GUN python render.py 1; then
               gh release delete "gun-$GUN" --cleanup-tag -y 2>/dev/null || true
               gh release create "gun-$GUN" cikti/$GUN/*.mp4 cikti/$GUN/manifest.json \
                 --title "Shorts $GUN" --notes "Otomatik üretilen günlük Shorts videoları" --latest=false \

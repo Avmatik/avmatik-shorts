@@ -1,13 +1,13 @@
 """
 AVMATİK SHORTS ÜRETİCİ (ücretsiz, GitHub Actions'ta her sabah çalışır)
 
-- avmatik.com ürün feed'inden stokta olan 4 ürün seçer (Akvaryum / Balık Avı sırayla)
+- avmatik.com ürün feed'inden stokta olan ürün seçer (günde 1 video: Akvaryum / Balık Avı gün aşırı)
 - Ürün sayfasındaki "Hızlı Bakış" maddelerini okur (sitede yayınlanan doğrulanmış bilgi)
 - 1080x1920 dikey video üretir: ürün fotoğrafı, özellikler, Türkçe seslendirme, kapanış kartı
-- cikti/<tarih>/ içine 1.mp4..4.mp4 + manifest.json yazar
+- cikti/<tarih>/ içine 1.mp4.. + manifest.json yazar
 
 Fiyat YAZILMAZ, siteye hiçbir şey YAZILMAZ; yalnızca okunur.
-Kullanım: python render.py [adet]   (varsayılan 4)
+Kullanım: python render.py [adet]   (varsayılan 1)
 """
 import array
 import asyncio
@@ -164,7 +164,10 @@ def urun_sec(adet, d5=None, gun=None):
     random.shuffle(tum)
     kume = {'Akvaryum': [u for u in tum if u['kategori'].startswith('Akvaryum')],
             'Balık Avı': [u for u in tum if u['kategori'].startswith('Balık Avı')]}   # Kuş vb. paylaşılmaz
-    secilen, sira = [], ['Akvaryum', 'Balık Avı'] * adet
+    katlar = ['Akvaryum', 'Balık Avı']
+    if dt.date.fromisoformat(gun).toordinal() % 2:    # günde tek video: kategori gün aşırı değişir
+        katlar.reverse()
+    secilen, sira = [], katlar * adet
     for kat in sira:
         if len(secilen) >= adet:
             break
@@ -741,7 +744,7 @@ def youtube_metni(u):
 
 # ---------------------------------------------------------------- ana akış
 def main():
-    adet = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+    adet = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     gun = os.environ.get('GUN') or dt.datetime.utcnow().strftime('%Y-%m-%d')
     klasor = os.path.join(KOK, 'cikti', gun)
     os.makedirs(klasor, exist_ok=True)

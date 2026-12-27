@@ -1,7 +1,7 @@
 """
 TikTok Studio web paylaşımı için günlük hazırlık (zamanlanmış Claude görevi kullanır).
 
-  python hazirla.py                 -> bugünün (ve dünün kalan) videolarını indirir, açıklamaları hazırlar, liste basar
+  python hazirla.py                 -> bugünün ilk videosunu indirir, açıklamasını hazırlar, liste basar (günde 1 paylaşım)
   python hazirla.py tamam KIMLIK LINK  -> KIMLIK (ör. 2026-12-14/2.mp4) paylaşıldı olarak kaydedilir
 
 Çıktı her video için: <gun>-<n>.mp4, <gun>-<n>.govde.txt (açıklama gövdesi), <gun>-<n>.etiket.txt (hashtag satırı)
@@ -17,7 +17,7 @@ import urllib.request
 KOK = os.path.dirname(os.path.abspath(__file__))
 DEPO = 'https://github.com/Avmatik/avmatik-shorts/releases/download/gun-%s/%s'
 GECMIS = os.path.join(KOK, 'gecmis.json')
-EN_FAZLA = 4
+EN_FAZLA = 1          # günde bu kadar TikTok videosu
 GONDERIM = '🚚 Stoktan aynı gün gönderim'
 SLOGAN = '✨ Avmatik, avcılıktan daha fazlası!'
 
@@ -52,7 +52,9 @@ def tiktok_metni(aciklama):
 def hazirla():
     gecmis = oku_gecmis()
     bugun = dt.datetime.utcnow() + dt.timedelta(hours=3)
-    gunler = [bugun.strftime('%Y-%m-%d'), (bugun - dt.timedelta(days=1)).strftime('%Y-%m-%d')]   # önce bugün
+    gunler = [bugun.strftime('%Y-%m-%d')]          # önceki günlerden kalanlar eklenmez
+    paylasilan = sum(1 for k in gecmis.values() if str(k.get('zaman', '')).startswith(gunler[0]))
+    kalan = max(0, EN_FAZLA - paylasilan)
     liste = []
     for gun in gunler:
         try:
@@ -60,12 +62,12 @@ def hazirla():
         except Exception as e:
             print('# %s: manifest yok (%s)' % (gun, e))
             continue
-        for v in m.get('videolar', []):
+        for v in m.get('videolar', [])[:EN_FAZLA]:
             kimlik = '%s/%s' % (gun, v['dosya'])
             if kimlik in gecmis:
                 continue
             liste.append((gun, v))
-    liste = liste[:EN_FAZLA]
+    liste = liste[:kalan]
     for gun, v in liste:
         ad = '%s-%s' % (gun, v['dosya'].replace('.mp4', ''))
         mp4 = os.path.join(KOK, ad + '.mp4')
