@@ -1,0 +1,52 @@
+name: Günlük Pinterest pini
+
+# Günde 1 pin: bugünün pini yoksa üretir, varsa hiçbir şey yapmaz (diğer saatler yedek).
+# pinterest/ACIK dosyası yoksa zamanlı çalışmalar pas geçer (durdurmak için o dosyayı silmek yeterli).
+on:
+  schedule:
+    - cron: '37 4 * * *'     # 07:37 TR
+    - cron: '11 9 * * *'     # 12:11 TR (yedek)
+    - cron: '47 15 * * *'    # 18:47 TR (yedek)
+  workflow_dispatch:
+  push:                      # kod değişince yalnız deneme çizimi yapar, kayıt tutmaz
+    branches: [main]
+    paths: ['pin_gunluk.py', '.github/workflows/gunluk-pin.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pin
+  cancel-in-progress: false
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Europe/Istanbul
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q pillow
+
+      - name: Deneme çizimi
+        if: github.event_name == 'push'
+        run: mkdir -p /tmp/deneme && python pin_gunluk.py --deneme 1 /tmp/deneme
+
+      - name: Bugünün pini
+        if: github.event_name != 'push' && hashFiles('pinterest/ACIK') != ''
+        run: |
+          python pin_gunluk.py
+          git add pinterest
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "avmatik-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Pin $(date +%F) [skip ci]"
+          git push || { git pull --rebase -q && git push; }
+          sleep 20
+          for f in akvaryum.xml balik.xml; do
+            curl -fsS "https://purge.jsdelivr.net/gh/Avmatik/avmatik-shorts@main/pinterest/$f" > /dev/null || echo "::warning::$f önbelleği temizlenemedi"
+          done
